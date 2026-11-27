@@ -14945,112 +14945,61 @@ app.post("/api/account/link-existing", async (req, res) => {
 // AUTODEAR_V311_6_BUSINESS_AVATAR
 // Business account image is independent from profiles and stations.
 app.patch("/api/account/business-avatar", async (req, res) => {
+  // AUTODEAR V377.8.6E: use the caller's JWT and the existing Storage ownership RPC.
+  const fail = (status, error) => res.status(status).json({ok: false, error});
   try {
     const authResult = await resolveAuthenticatedUser(req);
     const authId = String(authResult?.user?.id || "").trim();
-
-    if (!authId) {
-      return res.status(401).json({
-        ok: false, error: "AUTH_REQUIRED"
-      });
-    }
-
-    if (!supabase) {
-      return res.status(503).json({
-        ok: false, error: "SUPABASE_UNAVAILABLE"
-      });
-    }
-
-    const businessId = String(req.body?.businessId || "").trim();
-    const avatarUrl = String(req.body?.avatarUrl || "").trim();
-
+    const header = String(req.headers?.authorization || "").trim();
+    const token = /^Bearer\s+([^\s]+)$/i.exec(header)?.[1];
+    if (!authId || !token) return fail(401, "AUTH_REQUIRED");
+    if (!supabaseUrl || !supabaseAnonKey) return fail(503, "SUPABASE_UNAVAILABLE");
     const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-    if (!uuid.test(businessId) ||
-        avatarUrl.length > 2048 ||
-        !/^https:\/\/[^?#]+\/storage\/v1\/object\/public\/avatars\/[^?#]+$/i.test(avatarUrl)) {
-      return res.status(400).json({
-        ok: false, error: "INVALID_AVATAR_REQUEST"
-      });
+    if (typeof req.body?.businessId !== "string" || typeof req.body?.avatarUrl !== "string") {
+      return fail(400, "INVALID_AVATAR_REQUEST");
     }
-
-    const { data: account, error: lookupError } = await supabase
-      .from("business_accounts")
-      .select("id,auth_user_id")
-      .eq("id", businessId)
-      .maybeSingle();
-
-    if (lookupError) {
-      return res.status(500).json({
-        ok: false, error: "BUSINESS_LOOKUP_FAILED"
-      });
+    const businessId = req.body.businessId.trim().toLowerCase();
+    const avatarUrl = req.body.avatarUrl.trim();
+    if (!uuid.test(businessId) || !uuid.test(authId) || avatarUrl.length > 2048) {
+      return fail(400, "INVALID_AVATAR_REQUEST");
     }
-
-    if (!account) {
-      return res.status(404).json({
-        ok: false, error: "BUSINESS_NOT_FOUND"
-      });
+    const base = new URL(supabaseUrl);
+    if (base.protocol !== "https:" || base.username || base.password || base.pathname !== "/" || base.search || base.hash) {
+      return fail(503, "SUPABASE_UNAVAILABLE");
     }
-
-    const businessOwner = String(account.auth_user_id || "");
-    let authorized = businessOwner === authId;
-
-    if (!authorized) {
-      const { data: links, error: linkError } = await supabase
-        .from("account_links")
-        .select("id")
-        .eq("link_type", "business")
-        .eq("owner_auth_user_id", authId)
-        .eq("linked_auth_user_id", businessOwner)
-        .eq("business_id", businessId)
-        .not("verified_at", "is", null)
-        .limit(1);
-
-      if (linkError) {
-        return res.status(500).json({
-          ok: false, error: "BUSINESS_LINK_CHECK_FAILED"
-        });
-      }
-
-      authorized = Array.isArray(links) && links.length > 0;
+    const prefix = base.origin + "/storage/v1/object/public/avatars/";
+    if (!avatarUrl.startsWith(prefix)) return fail(400, "INVALID_AVATAR_REQUEST");
+    const path = avatarUrl.slice(prefix.length);
+    const folder = authId.toLowerCase() + "/business/" + businessId + "/";
+    if (!path.startsWith(folder) || !/^avatar-[0-9]{10,}\.(jpg|png|webp)$/.test(path.slice(folder.length))) {
+      return fail(400, "INVALID_AVATAR_REQUEST");
     }
-
-    if (!authorized) {
-      return res.status(403).json({
-        ok: false, error: "BUSINESS_ACCESS_DENIED"
-      });
-    }
-
-    // Do not update personal profiles, station photos or listings.
-    const { data: updated, error: saveError } = await supabase
-      .from("business_accounts")
-      .update({
-        avatar_url: avatarUrl,
-        updated_at: new Date().toISOString()
-      })
-      .eq("id", businessId)
-      .select("id,avatar_url")
-      .single();
-
-    if (saveError || !updated) {
-      return res.status(500).json({
-        ok: false, error: "BUSINESS_AVATAR_SAVE_FAILED"
-      });
-    }
-
-    return res.json({
-      ok: true,
-      businessId: updated.id,
-      avatarUrl: updated.avatar_url
+    // Never use the privileged service client or mutate a shared auth session.
+    const userDb = createClient(supabaseUrl, supabaseAnonKey, {
+      auth: {persistSession: false, autoRefreshToken: false, detectSessionInUrl: false},
+      global: {headers: {Authorization: "Bearer " + token}},
     });
-  } catch (error) {
-    console.error(
-      "[AUTODEAR][BUSINESS_AVATAR_V311_6]",
-      error?.message || error
-    );
-    return res.status(500).json({
-      ok: false, error: "BUSINESS_AVATAR_UNEXPECTED"
+    const {data, error} = await userDb.rpc("set_business_account_avatar_v311", {
+      p_business_id: businessId,
+      p_storage_path: path,
     });
+    if (error) {
+      const message = String(error.message || "");
+      if (message === "AUTH_REQUIRED" || error.code === "PGRST301" || error.code === "PGRST303") return fail(401, "AUTH_REQUIRED");
+      if (message === "BUSINESS_ACCESS_DENIED" || error.code === "42501") return fail(403, "BUSINESS_ACCESS_DENIED");
+      if (message === "BUSINESS_NOT_FOUND") return fail(404, "BUSINESS_NOT_FOUND");
+      if (["INVALID_AVATAR_PATH", "INVALID_AVATAR_FILENAME", "AVATAR_UPLOAD_NOT_FOUND"].includes(message)) return fail(400, message);
+      return fail(500, "BUSINESS_AVATAR_SAVE_FAILED");
+    }
+    // The RPC constructs its own canonical URL from the verified JWT issuer.
+    // It can legitimately use a different project alias from the configured URL.
+    if (typeof data !== "string" || !data.startsWith("https://") || !data.endsWith("/storage/v1/object/public/avatars/" + path)) {
+      return fail(500, "BUSINESS_AVATAR_SAVE_FAILED");
+    }
+    return res.json({ok: true, businessId, avatarUrl: data});
+  } catch (_) {
+    console.error("[AUTODEAR][BUSINESS_AVATAR_V37786E][UNEXPECTED]");
+    return fail(500, "BUSINESS_AVATAR_UNEXPECTED");
   }
 });
 
