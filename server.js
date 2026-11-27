@@ -14831,484 +14831,228 @@ app.post(
 
 
 app.post("/api/account/link-existing", async (req, res) => {
-  // AUTODEAR_BUSINESS_LINK_SERVER_DIAG_V3
-  const linkDiagStartedV3 = Date.now();
-  const linkDiagV3 = (stage) => {
-    console.log("[AUTODEAR][ACCOUNT_LINK_V3]", {
-      stage,
-      ms: Date.now() - linkDiagStartedV3,
-    });
-  };
+  // AUTODEAR V377.8.5X.1: canonical business identity.
+  const started = Date.now();
   res.once("finish", () => {
-    console.log("[AUTODEAR][ACCOUNT_LINK_V3][FINISH]", {
-      status: res.statusCode,
-      ms: Date.now() - linkDiagStartedV3,
-    });
+    console.log("[AUTODEAR][ACCOUNT_LINK_V37785X1]", {status: res.statusCode, ms: Date.now() - started});
   });
-  linkDiagV3("REQUEST_RECEIVED");
-
-  linkDiagV3("AUTH_START");
-  const authResult =
-    await resolveAuthenticatedUser(req);
-  linkDiagV3("AUTH_DONE");
-
-  const currentUser =
-    authResult?.user || null;
-
-  const currentAuthUserId =
-    String(
-      currentUser?.id || ""
-    ).trim();
-
-  if (!currentAuthUserId) {
-    return res.status(401).json({
-      ok: false,
-      error:
-        authResult?.error ||
-        "AUTH_REQUIRED",
-    });
-  }
-
-  if (!supabase || !supabaseAuth) {
-    return res.status(500).json({
-      ok: false,
-      error:
-        "AUTH_SERVICE_NOT_CONFIGURED",
-    });
-  }
-
-  const email =
-    String(
-      req.body?.email || ""
-    )
-      .trim()
-      .toLowerCase();
-
-  const password =
-    String(
-      req.body?.password || ""
-    );
-
-  if (!email || !password) {
-    return res.status(400).json({
-      ok: false,
-      error:
-        "CREDENTIALS_REQUIRED",
-    });
-  }
-
+  const fail = (status, error) => res.status(status).json({ok: false, error});
   try {
-    /*
-     * Проверяем пароль подключаемого аккаунта
-     * отдельным server-side auth client.
-     *
-     * Текущая мобильная сессия при этом
-     * НЕ меняется.
-     */
-    linkDiagV3("PASSWORD_VERIFY_START");
-    const {
-      data: signInData,
-      error: signInError,
-    } =
-      await supabaseAuth.auth
-        .signInWithPassword({
-          email,
-          password,
-        });
-    linkDiagV3("PASSWORD_VERIFY_DONE");
+    const authResult = await resolveAuthenticatedUser(req);
+    const currentUser = authResult?.user;
+    const currentAuthUserId = String(currentUser?.id || "").trim();
+    if (!currentAuthUserId) return fail(401, authResult?.error || "AUTH_REQUIRED");
+    if (!supabaseServiceRole || !supabaseUrl || !supabaseAnonKey) return fail(500, "AUTH_SERVICE_NOT_CONFIGURED");
+    const db = supabaseServiceRole;
+    const email = String(req.body?.email || "").trim().toLowerCase();
+    const password = String(req.body?.password || "");
+    if (!email || !password) return fail(400, "CREDENTIALS_REQUIRED");
 
-    const linkedUser =
-      signInData?.user || null;
-
-    const linkedAuthUserId =
-      String(
-        linkedUser?.id || ""
-      ).trim();
-
-    /*
-     * Серверному auth client сессия
-     * после проверки больше не нужна.
-     */
-    linkDiagV3("TEMP_SIGNOUT_START");
-    try {
-      await supabaseAuth.auth.signOut();
-    } catch (_) {
-      // ignore
+    // Independent auth session per request; never sign out the user's other sessions.
+    const verifier = createClient(supabaseUrl, supabaseAnonKey, {auth: {persistSession: false, autoRefreshToken: false, detectSessionInUrl: false}});
+    const {data: signInData, error: signInError} = await verifier.auth.signInWithPassword({email, password});
+    const linkedUser = signInData?.user;
+    const linkedAuthUserId = String(linkedUser?.id || "").trim();
+    if (signInData?.session) {
+      try { await verifier.auth.signOut({scope: "local"}); } catch (_) { /* no secret logging */ }
     }
-    linkDiagV3("TEMP_SIGNOUT_DONE");
+    if (signInError || !linkedAuthUserId) return fail(401, "INVALID_CREDENTIALS");
+    if (linkedAuthUserId === currentAuthUserId) return fail(409, "SAME_ACCOUNT");
 
-    if (
-      signInError ||
-      !linkedAuthUserId
-    ) {
-      return res.status(401).json({
-        ok: false,
-        error:
-          "INVALID_CREDENTIALS",
-      });
-    }
+    const {data: linkedProfile, error: profileError} = await db.from("profiles")
+      .select("id,auth_user_id,name,email,phone,role")
+      .or(`auth_user_id.eq.${linkedAuthUserId},id.eq.${linkedAuthUserId}`)
+      .limit(1).maybeSingle();
+    if (profileError) return fail(500, "LINKED_PROFILE_LOOKUP_FAILED");
+    if (linkedProfile?.auth_user_id && String(linkedProfile.auth_user_id) !== linkedAuthUserId) return fail(409, "LINKED_PROFILE_IDENTITY_CONFLICT");
 
-    if (
-      linkedAuthUserId ===
-      currentAuthUserId
-    ) {
-      return res.status(409).json({
-        ok: false,
-        error:
-          "SAME_ACCOUNT",
-      });
-    }
+    // A station is a listing/location, not a business account.
+    const {data: accounts, error: businessError} = await db.from("business_accounts")
+      .select("id,auth_user_id,business_name,legal_name,business_type,status")
+      .eq("auth_user_id", linkedAuthUserId).limit(2);
+    if (businessError || !Array.isArray(accounts)) return fail(500, "LINKED_BUSINESS_LOOKUP_FAILED");
+    if (accounts.some(b => !b?.id || String(b.auth_user_id) !== linkedAuthUserId)) return fail(409, "LINKED_BUSINESS_IDENTITY_CONFLICT");
+    // Existing unique index allows only one link per owner + linked auth user.
+    if (accounts.length > 1) return fail(409, "LINKED_BUSINESS_AMBIGUOUS");
+    const business = accounts[0] || null;
+    const linkedRole = String(linkedProfile?.role || linkedUser?.user_metadata?.role || "").trim().toLowerCase();
+    if (business && ["blocked", "disabled", "deleted"].includes(String(business.status || "").trim().toLowerCase())) return fail(403, "LINKED_BUSINESS_INACTIVE");
+    if (!business && linkedRole === "business") return fail(409, "LINKED_BUSINESS_ACCOUNT_MISSING");
+    if (!business && !linkedProfile) return fail(404, "AUTODEAR_ACCOUNT_NOT_FOUND");
 
-    /*
-     * Определяем профиль подключаемого
-     * auth user.
-     */
-    const {
-      data: linkedProfile,
-      error: linkedProfileError,
-    } = await supabase
-      .from("profiles")
-      .select(
-        [
-          "id",
-          "auth_user_id",
-          "name",
-          "email",
-          "phone",
-          "role",
-        ].join(",")
-      )
-      .or(
-        [
-          `auth_user_id.eq.${linkedAuthUserId}`,
-          `id.eq.${linkedAuthUserId}`,
-        ].join(",")
-      )
-      .limit(1)
-      .maybeSingle();
-
-    if (linkedProfileError) {
-      console.error(
-        "[AUTODEAR][ACCOUNT_LINK][PROFILE_ERROR]",
-        {
-          currentAuthUserId,
-          linkedAuthUserId,
-          message:
-            linkedProfileError.message ||
-            null,
-        }
-      );
-
-      return res.status(500).json({
-        ok: false,
-        error:
-          "LINKED_PROFILE_LOOKUP_FAILED",
-      });
-    }
-
-    /*
-     * Ищем бизнес подключаемого пользователя.
-     * Бизнес может существовать даже если
-     * legacy profile имеет неточную role.
-     */
-    const {
-      data: linkedStations,
-      error: linkedStationsError,
-    } = await supabase
-      .from("stations")
-      .select(
-        [
-          "id",
-          "owner_id",
-          "name",
-          "legal_name",
-          "business_type",
-          "phone",
-          "email",
-        ].join(",")
-      )
-      .eq(
-        "owner_id",
-        linkedAuthUserId
-      )
-      .order(
-        "created_at",
-        {
-          ascending: true,
-        }
-      );
-
-    if (linkedStationsError) {
-      console.error(
-        "[AUTODEAR][ACCOUNT_LINK][BUSINESS_ERROR]",
-        {
-          currentAuthUserId,
-          linkedAuthUserId,
-          message:
-            linkedStationsError.message ||
-            null,
-        }
-      );
-
-      return res.status(500).json({
-        ok: false,
-        error:
-          "LINKED_BUSINESS_LOOKUP_FAILED",
-      });
-    }
-
-    const businesses =
-      Array.isArray(linkedStations)
-        ? linkedStations
-        : [];
-
-    const linkedRole =
-      String(
-        linkedProfile?.role ||
-        linkedUser?.user_metadata?.role ||
-        ""
-      )
-        .trim()
-        .toLowerCase();
-
-    if (
-      !linkedProfile &&
-      businesses.length === 0
-    ) {
-      return res.status(404).json({
-        ok: false,
-        error:
-          "AUTODEAR_ACCOUNT_NOT_FOUND",
-      });
-    }
-
-    /*
-     * Если у auth user есть бизнесы,
-     * создаём связь для каждого бизнеса.
-     *
-     * Если это обычный личный профиль —
-     * создаём account-level связь без
-     * business_id.
-     */
-    const rows = [];
-
-    if (businesses.length) {
-      for (const business of businesses) {
-        rows.push({
-          owner_auth_user_id:
-            currentAuthUserId,
-
-          linked_auth_user_id:
-            linkedAuthUserId,
-
-          business_id:
-            business.id,
-
-          link_type:
-            "business",
-
-          owner_email:
-            currentUser?.email || null,
-
-          owner_phone:
-            currentUser?.phone || null,
-
-          linked_email:
-            linkedUser?.email ||
-            linkedProfile?.email ||
-            null,
-
-          linked_phone:
-            linkedUser?.phone ||
-            linkedProfile?.phone ||
-            null,
-
-          verified_at:
-            new Date().toISOString(),
-
-          updated_at:
-            new Date().toISOString(),
-        });
-      }
-    } else {
-      rows.push({
-        owner_auth_user_id:
-          currentAuthUserId,
-
-        linked_auth_user_id:
-          linkedAuthUserId,
-
-        business_id:
-          null,
-
-        link_type:
-          linkedRole === "business"
-            ? "business"
-            : "personal",
-
-        owner_email:
-          currentUser?.email || null,
-
-        owner_phone:
-          currentUser?.phone || null,
-
-        linked_email:
-          linkedUser?.email ||
-          linkedProfile?.email ||
-          null,
-
-        linked_phone:
-          linkedUser?.phone ||
-          linkedProfile?.phone ||
-          null,
-
-        verified_at:
-          new Date().toISOString(),
-
-        updated_at:
-          new Date().toISOString(),
-      });
-    }
-
-    /*
-     * Не полагаемся пока на неизвестный
-     * unique constraint account_links:
-     * сначала проверяем существующую связь.
-     */
-    linkDiagV3("ACCOUNT_LINK_DATABASE_START");
-    const createdLinks = [];
-
-    for (const row of rows) {
-      let query =
-        supabase
-          .from("account_links")
-          .select("*")
-          .eq(
-            "owner_auth_user_id",
-            row.owner_auth_user_id
-          )
-          .eq(
-            "linked_auth_user_id",
-            row.linked_auth_user_id
-          )
-          .eq(
-            "link_type",
-            row.link_type
-          );
-
-      if (row.business_id) {
-        query =
-          query.eq(
-            "business_id",
-            row.business_id
-          );
-      } else {
-        query =
-          query.is(
-            "business_id",
-            null
-          );
-      }
-
-      const {
-        data: existingLink,
-        error: existingLinkError,
-      } =
-        await query
-          .limit(1)
-          .maybeSingle();
-
-      if (existingLinkError) {
-        throw existingLinkError;
-      }
-
-      if (existingLink) {
-        createdLinks.push(
-          existingLink
-        );
-        continue;
-      }
-
-      const {
-        data: insertedLink,
-        error: insertError,
-      } = await supabase
-        .from("account_links")
-        .insert(row)
-        .select("*")
-        .single();
-
+    const stamp = new Date().toISOString();
+    const row = {
+      owner_auth_user_id: currentAuthUserId,
+      linked_auth_user_id: linkedAuthUserId,
+      business_id: business ? business.id : null,
+      link_type: business ? "business" : "personal",
+      owner_email: currentUser?.email || null,
+      owner_phone: currentUser?.phone || null,
+      linked_email: linkedUser?.email || linkedProfile?.email || null,
+      linked_phone: linkedUser?.phone || linkedProfile?.phone || null,
+      verified_at: stamp,
+      updated_at: stamp,
+    };
+    const readPair = () => db.from("account_links").select("*")
+      .eq("owner_auth_user_id", currentAuthUserId)
+      .eq("linked_auth_user_id", linkedAuthUserId).maybeSingle();
+    const matches = link => link && String(link.owner_auth_user_id) === currentAuthUserId &&
+      String(link.linked_auth_user_id) === linkedAuthUserId && link.link_type === row.link_type &&
+      (link.business_id == null ? null : String(link.business_id)) === (row.business_id == null ? null : String(row.business_id));
+    let {data: link, error: readError} = await readPair();
+    if (readError) return fail(500, "ACCOUNT_LINK_FAILED");
+    if (!link) {
+      const {data: inserted, error: insertError} = await db.from("account_links").insert(row).select("*").single();
       if (insertError) {
-        throw insertError;
-      }
-
-      createdLinks.push(
-        insertedLink
-      );
+        if (String(insertError.code) !== "23505") return fail(500, "ACCOUNT_LINK_FAILED");
+        // Retry only the read on a uniqueness race. Never overwrite another link.
+        const retry = await readPair();
+        if (retry.error) return fail(500, "ACCOUNT_LINK_FAILED");
+        link = retry.data;
+        if (!link) return fail(409, "ACCOUNT_LINK_IDENTITY_CONFLICT");
+      } else link = inserted;
     }
-
-    linkDiagV3("ACCOUNT_LINK_DATABASE_DONE");
-    console.log(
-      "[AUTODEAR][ACCOUNT_LINK][OK]",
-      {
-        currentAuthUserId,
-        linkedAuthUserId,
-        businesses:
-          businesses.length,
-        links:
-          createdLinks.length,
+    if (!matches(link)) return fail(409, "ACCOUNT_LINK_IDENTITY_CONFLICT");
+    if (!link.verified_at) {
+      // Fresh password proof allows verification of this exact existing row only.
+      let q = db.from("account_links").update({verified_at: stamp, updated_at: stamp})
+        .eq("id", link.id).eq("owner_auth_user_id", currentAuthUserId)
+        .eq("linked_auth_user_id", linkedAuthUserId).eq("link_type", row.link_type).is("verified_at", null);
+      q = row.business_id == null ? q.is("business_id", null) : q.eq("business_id", row.business_id);
+      const verified = await q.select("*").maybeSingle();
+      if (verified.error) return fail(500, "ACCOUNT_LINK_FAILED");
+      if (verified.data) link = verified.data;
+      else {
+        const retry = await readPair();
+        if (retry.error) return fail(500, "ACCOUNT_LINK_FAILED");
+        link = retry.data;
       }
-    );
-
+    }
+    if (!matches(link) || !link.verified_at) return fail(409, "ACCOUNT_LINK_IDENTITY_CONFLICT");
     return res.json({
-      ok: true,
-
-      linkedAuthUserId,
-
-      accountType:
-        businesses.length
-          ? "business"
-          : "personal",
-
-      businesses:
-        businesses.map(
-          (business) => ({
-            id:
-              business.id,
-
-            name:
-              business.name ||
-              business.legal_name ||
-              "Бизнес AUTODEAR",
-
-            businessType:
-              business.business_type ||
-              null,
-          })
-        ),
-
-      links:
-        createdLinks,
+      ok: true, linkedAuthUserId,
+      accountType: business ? "business" : "personal",
+      businesses: business ? [{id: business.id, name: business.business_name || business.legal_name || "Бизнес AUTODEAR", businessType: business.business_type || null}] : [],
+      links: [link],
     });
-  } catch (error) {
-    console.error(
-      "[AUTODEAR][ACCOUNT_LINK][UNEXPECTED]",
-      {
-        currentAuthUserId,
-        message:
-          error?.message ||
-          String(error),
-      }
-    );
-
-    return res.status(500).json({
-      ok: false,
-      error:
-        "ACCOUNT_LINK_FAILED",
-    });
+  } catch (_) {
+    console.error("[AUTODEAR][ACCOUNT_LINK_V37785X1][UNEXPECTED]");
+    return fail(500, "ACCOUNT_LINK_FAILED");
   }
 });
 
+
+// AUTODEAR_V311_6_BUSINESS_AVATAR
+// Business account image is independent from profiles and stations.
+app.patch("/api/account/business-avatar", async (req, res) => {
+  try {
+    const authResult = await resolveAuthenticatedUser(req);
+    const authId = String(authResult?.user?.id || "").trim();
+
+    if (!authId) {
+      return res.status(401).json({
+        ok: false, error: "AUTH_REQUIRED"
+      });
+    }
+
+    if (!supabase) {
+      return res.status(503).json({
+        ok: false, error: "SUPABASE_UNAVAILABLE"
+      });
+    }
+
+    const businessId = String(req.body?.businessId || "").trim();
+    const avatarUrl = String(req.body?.avatarUrl || "").trim();
+
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+    if (!uuid.test(businessId) ||
+        avatarUrl.length > 2048 ||
+        !/^https:\/\/[^?#]+\/storage\/v1\/object\/public\/avatars\/[^?#]+$/i.test(avatarUrl)) {
+      return res.status(400).json({
+        ok: false, error: "INVALID_AVATAR_REQUEST"
+      });
+    }
+
+    const { data: account, error: lookupError } = await supabase
+      .from("business_accounts")
+      .select("id,auth_user_id")
+      .eq("id", businessId)
+      .maybeSingle();
+
+    if (lookupError) {
+      return res.status(500).json({
+        ok: false, error: "BUSINESS_LOOKUP_FAILED"
+      });
+    }
+
+    if (!account) {
+      return res.status(404).json({
+        ok: false, error: "BUSINESS_NOT_FOUND"
+      });
+    }
+
+    const businessOwner = String(account.auth_user_id || "");
+    let authorized = businessOwner === authId;
+
+    if (!authorized) {
+      const { data: links, error: linkError } = await supabase
+        .from("account_links")
+        .select("id")
+        .eq("link_type", "business")
+        .eq("owner_auth_user_id", authId)
+        .eq("linked_auth_user_id", businessOwner)
+        .eq("business_id", businessId)
+        .not("verified_at", "is", null)
+        .limit(1);
+
+      if (linkError) {
+        return res.status(500).json({
+          ok: false, error: "BUSINESS_LINK_CHECK_FAILED"
+        });
+      }
+
+      authorized = Array.isArray(links) && links.length > 0;
+    }
+
+    if (!authorized) {
+      return res.status(403).json({
+        ok: false, error: "BUSINESS_ACCESS_DENIED"
+      });
+    }
+
+    // Do not update personal profiles, station photos or listings.
+    const { data: updated, error: saveError } = await supabase
+      .from("business_accounts")
+      .update({
+        avatar_url: avatarUrl,
+        updated_at: new Date().toISOString()
+      })
+      .eq("id", businessId)
+      .select("id,avatar_url")
+      .single();
+
+    if (saveError || !updated) {
+      return res.status(500).json({
+        ok: false, error: "BUSINESS_AVATAR_SAVE_FAILED"
+      });
+    }
+
+    return res.json({
+      ok: true,
+      businessId: updated.id,
+      avatarUrl: updated.avatar_url
+    });
+  } catch (error) {
+    console.error(
+      "[AUTODEAR][BUSINESS_AVATAR_V311_6]",
+      error?.message || error
+    );
+    return res.status(500).json({
+      ok: false, error: "BUSINESS_AVATAR_UNEXPECTED"
+    });
+  }
+});
 
 app.get("/api/account/workspaces", async (req, res) => {
   const authResult =
@@ -15407,157 +15151,49 @@ app.get("/api/account/workspaces", async (req, res) => {
     }
 
 
-    /*
-     * 2. Find every account link where this auth
-     * user participates on either side.
+    /* AUTODEAR_V43_EXPLICIT_TWO_SLOTS
+     * Only the authenticated account and ONE directly verified opposite-type
+     * account are eligible. Never traverse other users' links.
+     * This endpoint returns switcher metadata only; it does not grant access
+     * to their data or money.
      */
-    const {
-      data: directLinks,
-      error: linksError,
-    } = await supabase
+    const { data: rawLinks, error: linksError } = await supabase
       .from("account_links")
       .select("*")
-      .or(
-        [
-          `owner_auth_user_id.eq.${authUserId}`,
-          `linked_auth_user_id.eq.${authUserId}`,
-        ].join(",")
-      );
+      .or([
+        `owner_auth_user_id.eq.${authUserId}`,
+        `linked_auth_user_id.eq.${authUserId}`,
+      ].join(","))
+      .eq("link_type", "business")
+      .not("verified_at", "is", null);
 
     if (linksError) {
-      console.error(
-        "[AUTODEAR][ACCOUNT_WORKSPACES][LINKS_ERROR]",
-        {
-          authUserId,
-          code:
-            linksError.code ||
-            null,
-          message:
-            linksError.message ||
-            null,
-        }
-      );
-
+      console.error("[AUTODEAR][ACCOUNT_WORKSPACES][LINKS_ERROR]", {
+        authUserId, code: linksError.code || null,
+        message: linksError.message || null,
+      });
       return res.status(500).json({
-        ok: false,
-        error:
-          "ACCOUNT_LINKS_LOOKUP_FAILED",
+        ok: false, error: "ACCOUNT_LINKS_LOOKUP_FAILED",
       });
     }
 
-
-    const links =
-      Array.isArray(directLinks)
-        ? directLinks
-        : [];
-
-
-    /*
-     * 3. Resolve the canonical owner ids participating
-     * in the same group.
-     *
-     * For now one hop is enough because every confirmed
-     * relation points to the primary owner.
-     */
-    const ownerIds =
-      new Set([authUserId]);
-
-    links.forEach(
-      (link) => {
-        const ownerId =
-          String(
-            link?.owner_auth_user_id ||
-            ""
-          ).trim();
-
-        if (ownerId) {
-          ownerIds.add(ownerId);
-        }
-      }
-    );
-
-
-    const canonicalOwnerIds =
-      Array.from(ownerIds);
-
-
-    /*
-     * 4. Load all links of those owners.
-     */
-    let groupLinks = [];
-
-    if (canonicalOwnerIds.length) {
-      const {
-        data,
-        error,
-      } = await supabase
-        .from("account_links")
-        .select("*")
-        .in(
-          "owner_auth_user_id",
-          canonicalOwnerIds
-        );
-
-      if (error) {
-        console.error(
-          "[AUTODEAR][ACCOUNT_WORKSPACES][GROUP_LINKS_ERROR]",
-          JSON.stringify({
-            authUserId,
-            code:
-              error.code ||
-              null,
-            message:
-              error.message ||
-              null,
-            details:
-              error.details ||
-              null,
-            hint:
-              error.hint ||
-              null,
-          })
-        );
-
-        return res.status(500).json({
-          ok: false,
-          error:
-            "ACCOUNT_GROUP_LOOKUP_FAILED",
-        });
-      }
-
-      groupLinks =
-        Array.isArray(data)
-          ? data
-          : [];
-    }
-
-
-    /*
-     * 5. Collect all auth users in the group.
-     */
-    const authIds =
-      new Set(
-        canonicalOwnerIds
+    const directVerifiedLinks = (Array.isArray(rawLinks) ? rawLinks : [])
+      .filter((link) => Boolean(link?.verified_at))
+      .filter((link) =>
+        String(link.owner_auth_user_id || "") === authUserId ||
+        String(link.linked_auth_user_id || "") === authUserId
       );
 
-    groupLinks.forEach(
-      (link) => {
-        const linkedId =
-          String(
-            link?.linked_auth_user_id ||
-            ""
-          ).trim();
+    // Do not pick an arbitrary stranger when multiple links exist.
+    // The current authenticated account always takes precedence.
+    const counterparts = Array.from(new Set(directVerifiedLinks.map((link) =>
+      String(link.owner_auth_user_id) === authUserId
+        ? String(link.linked_auth_user_id || "")
+        : String(link.owner_auth_user_id || "")
+    ).filter((id) => id && id !== authUserId)));
 
-        if (linkedId) {
-          authIds.add(linkedId);
-        }
-      }
-    );
-
-
-    const authIdList =
-      Array.from(authIds);
-
+    const authIdList = [authUserId, ...counterparts];
+    const groupLinks = directVerifiedLinks;
 
     /*
      * 6. Profiles for personal / legacy linked auths.
@@ -15963,6 +15599,11 @@ app.get("/api/account/workspaces", async (req, res) => {
               businessAccount.avatar_url ||
               null,
 
+            // AUTODEAR_V311_6_BUSINESS_AVATAR
+            ownerAvatarUrl:
+              businessAccount.avatar_url ||
+              null,
+
             status:
               businessAccount.status ||
               null,
@@ -16112,6 +15753,36 @@ app.get("/api/account/workspaces", async (req, res) => {
       }
     }
 
+
+    // AUTODEAR_V43_EXPLICIT_TWO_SLOTS: max one personal and one business.
+    // Current authenticated owner's slot wins. Foreign slots require an
+    // actual directly verified link, not membership in a transitive group.
+    const directlyLinkedPersonalIdsV43 = new Set(groupLinks
+      .filter((link) => String(link.linked_auth_user_id || "") === authUserId)
+      .map((link) => String(link.owner_auth_user_id || "")));
+    const directlyLinkedBusinessIdsV43 = new Set(groupLinks
+      .filter((link) => String(link.owner_auth_user_id || "") === authUserId)
+      .map((link) => String(link.linked_auth_user_id || "")));
+
+    const selectedPersonalV43 = personalProfiles.find((p) =>
+      String(p.authUserId || "") === authUserId
+    ) || personalProfiles.find((p) =>
+      directlyLinkedPersonalIdsV43.has(String(p.authUserId || ""))
+    );
+    const selectedBusinessV43 = businessWorkspaces.find((b) =>
+      String(b.ownerId || "") === authUserId
+    ) || businessWorkspaces.find((b) =>
+      directlyLinkedBusinessIdsV43.has(String(b.ownerId || "")) &&
+      groupLinks.some((link) =>
+        String(link.owner_auth_user_id || "") === authUserId &&
+        String(link.linked_auth_user_id || "") === String(b.ownerId || "") &&
+        String(link.business_id || "") === String(b.id || "")
+      )
+    );
+    personalProfiles.splice(0, personalProfiles.length,
+      ...(selectedPersonalV43 ? [selectedPersonalV43] : []));
+    businessWorkspaces.splice(0, businessWorkspaces.length,
+      ...(selectedBusinessV43 ? [selectedBusinessV43] : []));
 
     const workspaces = [
       ...personalProfiles,
