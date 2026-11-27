@@ -27450,8 +27450,12 @@ app.post(
           rawError.match(/PROMOTION_[A-Z_]+/)?.[0] ||
           'PROMOTION_PURCHASE_FAILED';
 
+        // V377.8.6O: preserve the deployed mobile error contract.
+        const publicTag = tag === 'PROMOTION_WALLET_PERMISSION_REQUIRED'
+          ? 'PROMOTION_BUSINESS_PAYMENT_FORBIDDEN' : tag;
+
         const status =
-          tag.includes('FORBIDDEN') ? 403 :
+          publicTag.includes('FORBIDDEN') ? 403 :
           tag.includes('NOT_FOUND') ? 404 :
           rawError.includes('INSUFFICIENT_FUNDS') ? 409 :
           (tag.includes('ACTIVE') ||
@@ -27469,7 +27473,7 @@ app.post(
 
         return res.status(status).json({
           ok: false,
-          error: tag
+          error: publicTag
         });
       }
 
