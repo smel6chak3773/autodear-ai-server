@@ -46351,47 +46351,13 @@ app.get(
 );
 
 
-app.post("/api/push/register-token", async (req, res) => {
-  try {
-    if (!supabase) {
-      return res.status(500).json({ ok: false, error: "supabase_not_configured" });
-    }
-
-    const nowIso = new Date().toISOString();
-    const token = String(req.body.token || req.body.fcmToken || "").trim();
-
-    if (!token) {
-      return res.status(400).json({ ok: false, error: "token_required" });
-    }
-
-    const payload = {
-      user_id: req.body.user_id || req.body.userId || null,
-      user_email: req.body.user_email || req.body.userEmail || null,
-      role: req.body.role || "guest",
-      expo_push_token: token,
-      platform: req.body.platform || "android",
-      device_name: req.body.device_name || req.body.deviceName || null,
-      app_env: req.body.app_env || req.body.appEnv || "production",
-      is_active: true,
-      updated_at: nowIso,
-    };
-
-    const { data, error } = await supabase
-      .from("device_push_tokens")
-      .upsert(payload, { onConflict: "expo_push_token" })
-      .select("id")
-      .single();
-
-    if (error) {
-      console.error("[AUTODEAR][PUSH] register-token failed:", error);
-      return res.status(500).json({ ok: false, error: error.message });
-    }
-
-    return res.json({ ok: true, id: data?.id || null });
-  } catch (error) {
-    console.error("[AUTODEAR][PUSH] register-token error:", error);
-    return res.status(500).json({ ok: false, error: error?.message || "unknown" });
-  }
+// AUTODEAR V387.25I: Retire duplicate privileged token registration.
+// Device registration is performed directly under the authenticated user's RLS.
+app.post("/api/push/register-token", (req, res) => {
+  return res.status(410).json({
+    ok: false,
+    error: "PUSH_REGISTRATION_MOVED_TO_SUPABASE",
+  });
 });
 
 app.post("/api/developer/diagnose", async (req, res) => {
