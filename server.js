@@ -22401,6 +22401,21 @@ app.post("/api/bonuses/award-completed-deal", async (req, res) => {
     });
   }
 
+
+  // AUTODEAR_STO_FINALIZATION_V39153
+
+  // New STO requests must only be finalized
+  // by the atomic server transaction.
+
+  if (requestId.startsWith("req_sto_")) {
+    return res.status(409).json({
+      ok: false,
+      error: "STO_ATOMIC_FINALIZATION_REQUIRED"
+    });
+  }
+
+  // END_AUTODEAR_STO_FINALIZATION_V39153
+
   if (!supabaseServiceRole) {
     console.error(
       "[AUTODEAR][BONUS_AWARD][SERVICE_ROLE_MISSING]"
@@ -47229,9 +47244,504 @@ async function processSmartReviewPushV4141() {
   }
 }
 
+
+// AUTODEAR_STO_API_V39148
+
+// AUTODEAR_STO_EVENTS_V39173
+const stoApiActionsV39148 = new Map([
+
+  // AUTODEAR_STO_VEHICLE_API_V39155
+
+  ['create', [
+    'autodear_create_sto_request_v39173',
+    b => ({
+      p_operation_id: b.operationId,
+      p_station_id: b.stationId,
+      p_car_id: b.carId,
+      p_date: b.date,
+      p_time: b.time,
+      p_post: b.postNumber,
+      p_payload: b.payload,
+    })
+  ]],
+
+  ['history', [
+    'autodear_get_sto_history_v39154',
+    b => ({
+      p_car_id: b.carId,
+      p_limit: b.limit ?? 50,
+    })
+  ]],
+
+  ['confirm-booking', [
+    'autodear_confirm_sto_booking_v39173',
+    b => ({
+      p_request_id: b.requestId,
+    })
+  ]],
+
+  ['request-action', [
+    'autodear_sto_request_action_v39173',
+    b => ({
+      p_request_id: b.requestId,
+      p_action: b.action,
+      p_expected_updated_at: b.expectedUpdatedAt,
+      p_date: b.date ?? null,
+      p_time: b.time ?? null,
+      p_post: b.postNumber ?? null,
+    })
+  ]],
+
+  ['followup-response', [
+    'autodear_sto_followup_response_v39145',
+    b => ({
+      p_request_id: b.requestId,
+      p_notification_id: b.notificationId,
+      p_response: b.response,
+      p_repair_amount: b.repairAmount ?? null,
+      p_odometer: b.odometer ?? null,
+      p_repair_description: b.repairDescription ?? null,
+    })
+  ]],
+
+  // AUTODEAR_STO_MANUAL_API_V39157
+
+  ['manual-confirm', [
+    'autodear_confirm_sto_manually_v39156',
+    b => ({
+      p_request_id: b.requestId,
+      p_repair_amount: b.repairAmount,
+      p_odometer: b.odometer ?? null,
+      p_repair_description: b.repairDescription,
+    })
+  ]],
+
+  // AUTODEAR_STO_RESOLUTION_API_V39159
+
+  ['resolve-visit', [
+    'autodear_resolve_sto_visit_v39173',
+    b => ({
+      p_request_id: b.requestId,
+      p_action: b.action,
+      p_reason: b.reason ?? null,
+    })
+  ]],
+
+  // AUTODEAR_STO_CALENDAR_API_V39170
+  ['calendar-action', [
+    'autodear_sto_calendar_action_v39173',
+    b => ({p_request_id: b.requestId, p_action: b.action,
+      p_expected_updated_at: b.expectedUpdatedAt, p_date: b.date ?? null,
+      p_time: b.time ?? null, p_post: b.postNumber ?? null})
+  ]],
+
+  // AUTODEAR_STO_DISPUTE_V39172
+  ['dispute-action', [
+    'autodear_sto_dispute_action_v39173',
+    b => ({
+      p_request_id: b.requestId,
+      p_side: b.side,
+      p_action: b.action,
+      p_expected_updated_at: b.expectedUpdatedAt ?? null,
+      p_proposal_id: b.proposalId ?? null,
+      p_repair_amount: b.repairAmount ?? null,
+      p_odometer: b.odometer ?? null,
+      p_repair_description: b.repairDescription ?? null,
+      p_reason: b.reason ?? null,
+    })
+  ]],
+
+  ['finalize', [
+    'autodear_complete_sto_visit_v39173',
+    b => ({
+      p_request_id: b.requestId,
+    })
+  ]],
+
+]);
+
+
+app.post('/api/sto/v39148/:action', async (req, res) => {
+
+  res.set('Cache-Control', 'no-store');
+
+  // Новая система пока отключена.
+
+  if (
+    process.env.AUTODEAR_STO_API_V39148_ENABLED
+      !== 'true'
+  ) {
+    return res.status(503).json({
+      ok: false,
+      error: 'STO_API_DISABLED'
+    });
+  }
+
+
+  // Разрешены только заранее определённые операции.
+
+  const action =
+    stoApiActionsV39148.get(req.params.action);
+
+  if (!action) {
+    return res.status(404).json({
+      ok: false,
+      error: 'STO_ACTION_UNKNOWN'
+    });
+  }
+
+
+  try {
+
+    // Идентификатор пользователя получаем
+    // исключительно из проверенного токена.
+
+    const auth =
+      await resolveAuthenticatedUser(req);
+
+    const actorId = auth?.user?.id;
+
+    if (!actorId) {
+      return res.status(401).json({
+        ok: false,
+        error: 'AUTH_REQUIRED'
+      });
+    }
+
+
+    if (!supabaseServiceRole) {
+      return res.status(503).json({
+        ok: false,
+        error: 'STO_SERVICE_UNAVAILABLE'
+      });
+    }
+
+
+    const b = req.body;
+
+    if (
+      !b ||
+      typeof b !== 'object' ||
+      Array.isArray(b) ||
+      Buffer.byteLength(
+        JSON.stringify(b),
+        'utf8'
+      ) > 32768
+    ) {
+      return res.status(400).json({
+        ok: false,
+        error: 'STO_INVALID_BODY'
+      });
+    }
+
+
+    const [rpc, mapArgs] = action;
+
+    const args = {
+      ...mapArgs(b),
+      p_actor_id: actorId
+    };
+
+
+    if (
+      Object.values(args).some(
+        v => v === undefined
+      )
+    ) {
+      return res.status(400).json({
+        ok: false,
+        error: 'STO_REQUIRED_FIELDS'
+      });
+    }
+
+
+    // Выполняем защищённую серверную операцию.
+
+    const { data, error } =
+      await supabaseServiceRole.rpc(
+        rpc,
+        args
+      );
+
+
+    if (error) {
+
+      const msg =
+        String(error.message || '');
+
+      const safe =
+        /^STO_[A-Z0-9_]{1,80}$/.test(msg);
+
+      const denied =
+        /ACCESS_DENIED$/.test(msg);
+
+      console.warn(
+        '[AUTODEAR][STO_V39148]',
+        req.params.action,
+        error.code || 'UNKNOWN'
+      );
+
+      return res.status(
+        safe
+          ? (denied ? 403 : 409)
+          : 500
+      ).json({
+        ok: false,
+        error: safe
+          ? msg
+          : 'STO_OPERATION_FAILED'
+      });
+
+    }
+
+
+    if (data?.ok !== true) {
+      return res.status(500).json({
+        ok: false,
+        error: 'STO_INVALID_RESULT'
+      });
+    }
+
+
+    return res.json(data);
+
+
+  } catch (_) {
+
+    return res.status(500).json({
+      ok: false,
+      error: 'STO_INTERNAL_ERROR'
+    });
+
+  }
+
+});
+
+// END_AUTODEAR_STO_API_V39148
+
+
+
+// AUTODEAR_STO_PUSH_V39150
+
+let stoPushRunningV39150 = false;
+
+async function processStoPushV39150() {
+
+  if (
+    stoPushRunningV39150 ||
+    !supabaseServiceRole ||
+    process.env.AUTODEAR_STO_PUSH_V39150_ENABLED !== 'true'
+  ) return;
+
+  stoPushRunningV39150 = true;
+
+  const db = supabaseServiceRole;
+
+  try {
+
+    for (let i = 0; i < 5; i++) {
+
+      const {
+        data: claim,
+        error: claimError
+      } = await db.rpc(
+        'autodear_claim_sto_push_v39147'
+      );
+
+      if (claimError || claim?.ok !== true) {
+        throw new Error('CLAIM_FAILED');
+      }
+
+      if (claim.claimed !== true) break;
+
+      const args = {
+        p_notification_id: claim.notificationId,
+        p_claim_token: claim.claimToken
+      };
+
+      // AUTODEAR_STO_UNIFIED_PUSH_V391662
+
+      const pushRole = claim.recipientRole;
+
+      const pushType = pushRole === 'user'
+        ? 'sto_visit_followup'
+        : pushRole === 'business'
+          ? 'sto_business_event'
+          : null;
+
+      let result = 'provider_error';
+
+      try {
+
+        const {
+          data: ready,
+          error: readyError
+        } = await db.rpc(
+          'autodear_prepare_sto_push_v39150',
+          args
+        );
+
+        if (readyError || ready?.ok !== true) {
+          throw new Error('PREPARE_FAILED');
+        }
+
+        if (ready.ready !== true) {
+
+          result = 'visit_state_changed';
+
+        } else if (
+          !pushType ||
+          claim.pushType !== pushType ||
+          ready.recipientRole !== pushRole ||
+          !ready.requestId ||
+          ready.requestId !== claim.requestId
+        ) {
+
+          result = 'visit_state_changed';
+
+        } else if (
+          !Array.isArray(ready.tokens) ||
+          !ready.tokens.length
+        ) {
+
+          result = 'no_active_tokens';
+
+        } else {
+
+          const response = await fetch(
+            `${supabaseUrl.replace(/\/+$/, '')}/functions/v1/send-fcm-push`,
+            {
+              method: 'POST',
+
+              headers: {
+                'Content-Type': 'application/json',
+                apikey: supabaseServiceRoleKey,
+                Authorization:
+                  `Bearer ${supabaseServiceRoleKey}`
+              },
+
+              signal: AbortSignal.timeout(30000),
+
+              body: JSON.stringify({
+
+                title: ready.title,
+                body: ready.body,
+                tokens: ready.tokens,
+
+                type: pushType,
+                audience: pushRole,
+
+                data: {
+
+                  type: pushType,
+                  targetRole: pushRole,
+
+                  route:
+                    '/profile/notification-center',
+
+                  requestId: ready.requestId,
+
+                  notificationId:
+                    claim.notificationId,
+
+                  relatedType: 'business_request',
+
+                  relatedId: ready.requestId
+
+                }
+
+              })
+            }
+          );
+
+          const payload =
+            await response.json().catch(() => null);
+
+          if (
+            response.ok &&
+            payload?.ok === true &&
+            Number.isInteger(payload.sent) &&
+            payload.sent > 0 &&
+            payload.sent <= ready.tokens.length
+          ) {
+            result = 'accepted';
+          }
+
+        }
+
+      } catch (error) {
+
+        result =
+          ['AbortError', 'TimeoutError'].includes(
+            error?.name
+          ) || error instanceof TypeError
+            ? 'network_error'
+            : 'provider_error';
+
+      }
+
+      const {
+        data: finished,
+        error: finishError
+      } = await db.rpc(
+        'autodear_finish_sto_push_v39147',
+        {
+          ...args,
+          p_result: result
+        }
+      );
+
+      if (
+        finishError ||
+        finished?.ok !== true
+      ) {
+        throw new Error('FINISH_FAILED');
+      }
+
+    }
+
+  } catch (_) {
+
+    console.warn(
+      '[AUTODEAR][STO_PUSH_V39150] WORKER_ERROR'
+    );
+
+  } finally {
+
+    stoPushRunningV39150 = false;
+
+  }
+
+}
+
+// END_AUTODEAR_STO_PUSH_V39150
+
 app.listen(PORT, "0.0.0.0", () => {
   // AUTODEAR V392.5: disabled unless all explicit environment gates are enabled.
   require("./autoreply/autoreplyWorkerV3925").start({db: supabaseServiceRole, client: openai});
+
+
+  if (
+    process.env.AUTODEAR_STO_PUSH_V39150_ENABLED
+      === 'true'
+  ) {
+
+    setInterval(() => {
+      void processStoPushV39150();
+    }, 60000);
+
+    console.log(
+      "[AUTODEAR][STO_PUSH_V39150] ENABLED"
+    );
+
+  } else {
+
+    console.log(
+      "[AUTODEAR][STO_PUSH_V39150] DISABLED"
+    );
+
+  }
+
 
   // AUTODEAR_SUBSCRIPTION_310_V107: OFF until explicit env flag.
   startSubscriptionReminder310({
