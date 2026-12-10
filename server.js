@@ -62,6 +62,11 @@ const openai = process.env.OPENAI_API_KEY
     })
   : null;
 
+// AUTODEAR_AUTOREPLY_AI_V3924: generation only; no worker or message sending.
+const generateAutoreplyV3924 = require("./autoreply/autoreplyV3924").createGenerator({
+  client: openai,
+});
+
 const PORT = Number(process.env.PORT || process.env.AUTODEAR_AI_PORT || 3010);
 
 const supabaseUrl = process.env.SUPABASE_URL || process.env.EXPO_PUBLIC_SUPABASE_URL || "";
@@ -47225,6 +47230,9 @@ async function processSmartReviewPushV4141() {
 }
 
 app.listen(PORT, "0.0.0.0", () => {
+  // AUTODEAR V392.5: disabled unless all explicit environment gates are enabled.
+  require("./autoreply/autoreplyWorkerV3925").start({db: supabaseServiceRole, client: openai});
+
   // AUTODEAR_SUBSCRIPTION_310_V107: OFF until explicit env flag.
   startSubscriptionReminder310({
     db: supabaseServiceRole,

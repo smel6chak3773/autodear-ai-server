@@ -1,0 +1,24 @@
+'use strict';
+const assert=require('node:assert/strict');
+const {createGenerator,prepare,render}=require('./autoreplyV3924');
+const ctx={accountType:'business',tone:'natural',allowedTopics:['greeting','price','address','phone','working_hours','payment','availability','custom_questions'],facts:{subject:'Стартер',listingPrice:6500,address:'ул. Промышленная, 15',phone:'+7 999 123 45 67',workingHours:'ежедневно с 9:00 до 19:00',payment:'картой или наличными',sellerAvailabilityPolicy:'Все в наличии',customQuestions:[{question:'Есть ли самовывоз?',answer:'Самовывоз предусмотрен.'}]},history:[{speaker:'customer',text:'Здравствуйте! Где забрать?'}],customerMessage:'Сколько стоит и где забрать?'};
+const plan=(keys,extra={})=>({action:'answer',keys,greet:true,tone:'natural',handoff:false,...extra});
+let calls=0,request;
+let next=plan(['listingPrice','address','workingHours','payment']);
+const client={responses:{create:async (req,opts)=>{calls++;request=req;assert.equal(opts.maxRetries,0);assert.equal(opts.timeout,15000);return {status:'completed',output_text:JSON.stringify(next)};}}};
+(async()=>{
+  assert.equal((await createGenerator({client,env:{}})(ctx)).state,'DISABLED');assert.equal(calls,0);
+  const gen=createGenerator({client,env:{AUTODEAR_AUTOREPLY_AI_V3924_ENABLED:'true',AUTODEAR_AUTOREPLY_LOCAL_DAILY_LIMIT:'2'}});
+  let r=await gen(ctx);assert.equal(r.state,'DRAFT');assert.match(r.text,/Промышленная, 15/);assert.match(r.text,/Работаем ежедневно/);assert.match(r.text,/Оплатить можно картой или наличными/);assert.match(r.text,/6\s500 ₽/);assert.equal(request.store,false);assert(!request.input.includes('Промышленная'));assert(!request.input.includes('999 123'));assert(!request.input.includes('Все в наличии'));assert(!request.input.includes('6500'));
+  next=plan(['sellerAvailabilityPolicy']);r=await gen(ctx);assert.equal(r.state,'NEEDS_OWNER');assert.equal(r.reason,'UNAPPROVED_FACT');assert.equal((await gen(ctx)).state,'RATE_LIMITED');assert.equal(calls,2);
+  const p=prepare({...ctx,allowedTopics:['price'],history:[{speaker:'owner',text:'Привет'}]});assert.equal(render(p,plan(['address'])).state,'NEEDS_OWNER');assert(!render(p,plan(['listingPrice'])).text.includes('Здравствуйте'));
+  assert.equal(render(prepare(ctx),plan(['listingPrice'],{handoff:true})).handoff,true);
+  assert.equal(render(prepare(ctx),plan([],{greet:false})).state,'NEEDS_OWNER');
+  assert.equal(render(prepare(ctx),plan([],{action:'none'})).state,'NO_ANSWER');
+  assert.equal(render(prepare(ctx),plan(['custom_0'])).state,'DRAFT');
+  assert.equal(render(prepare(ctx),plan(['pricePerDay'])).state,'NEEDS_OWNER');
+  assert.equal(prepare({...ctx,facts:{...ctx.facts,pricePerDay:900}}).values.listingPrice,undefined);
+  const bad=createGenerator({client:{responses:{create:async()=>({status:'completed',output_text:'not json'})}},env:{AUTODEAR_AUTOREPLY_AI_V3924_ENABLED:'true'}});assert.equal((await bad(ctx)).reason,'MODEL_JSON_INVALID');
+  const fail=createGenerator({client:{responses:{create:async()=>{throw Error('simulated provider failure')} }},env:{AUTODEAR_AUTOREPLY_AI_V3924_ENABLED:'true'}});assert.equal((await fail(ctx)).state,'RETRY');
+  console.log('AUTOREPLY MOCKS: PASS | DISABLED / VERIFIED FACTS / PRIVACY FILTER / UNKNOWN STOCK / NO REPEAT GREETING / HANDOFF / INVALID JSON / PROVIDER FAILURE / LOCAL LIMIT');
+})().catch(e=>{console.error(e);process.exitCode=1;});
