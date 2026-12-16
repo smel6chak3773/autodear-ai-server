@@ -8,14 +8,14 @@ let calls=0;
 const client={responses:{create:async()=>{calls++;return {status:'completed',output_text:JSON.stringify({action:'answer',keys:['listingPrice'],greet:false,tone:'natural',handoff:true})};}}};
 (async()=>{
   const gen=createGenerator({client,env});
-  for(const [message,pattern] of [['Почём?',/6\s500 ₽/],['Почём стартер?',/6\s500 ₽/],['Здравствуйте, сколько стоит?',/Здравствуйте! Стоимость/],['Где забрать?',/Промышленная, 15/],['До скольки работаете?',/Работаем ежедневно/],['Картой можно?',/картой или наличными/],['Есть доставка?',/СДЭК/],['Гарантия имеется?',/14 дней/],['Номер телефона?',/999 123/]]){
+  for(const [message,pattern] of [['Почём?',/6\s500 ₽/],['Почём стартер?',/6\s500 ₽/],['Здравствуйте, сколько стоит?',/Здравствуйте! 6\s500 ₽/],['Где забрать?',/Промышленная, 15/],['До скольки работаете?',/Работаем ежедневно/],['Картой можно?',/картой или наличными/],['Есть доставка?',/СДЭК/],['Гарантия имеется?',/14 дней/],['Номер телефона?',/999 123/]]){
     const result=await gen(ctx(message));assert.equal(result.state,'DRAFT',message);assert.equal(result.generationSource,'local');assert.match(result.text,pattern);
   }
   assert.equal((await gen(ctx('В наличии?'))).state,'NEEDS_OWNER');
   assert.equal((await gen(ctx('Спасибо!'))).state,'NO_ANSWER');
   assert.equal((await gen(ctx('Где забрать?',[],{allowedTopics:['price']}))).state,'NEEDS_OWNER');
   assert.equal((await gen(ctx('Сколько стоит?',[],{facts:{subject:'Стартер',listingPrice:0}}))).state,'NEEDS_OWNER');
-  assert.equal((await gen(ctx('Сколько стоит?',[],{facts:{...base.facts,listingPrice:7900}}))).text,'Стоимость — 7 900 ₽.');
+  assert.equal((await gen(ctx('Сколько стоит?',[],{facts:{...base.facts,listingPrice:7900}}))).text,'7 900 ₽.');
   assert.equal((await gen(ctx('Почём?',[],{facts:{...base.facts,pricePerDay:900}}))).text,'Стоимость аренды за сутки — 900 ₽.');
   assert.equal((await gen(ctx('Здравствуйте, какой адрес?', [{speaker:'assistant',text:'Здравствуйте!'}]))).text.includes('Здравствуйте'),false);
   assert.equal(calls,0);

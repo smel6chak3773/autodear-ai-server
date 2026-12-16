@@ -8,13 +8,13 @@ const c=(msg,extra={},history=[])=>({...base,...extra,customerMessage:msg,histor
 (async()=>{
  for(const phrase of ['Доброе утро','Добрый день','Добрый вечер','Здравствуйте']){
    let a=await gen(c(phrase+'!'));assert.equal(a.text,phrase+'!');assert.equal(a.generationSource,'local');
-   a=await gen(c(phrase+', сколько стоит?'));assert(a.text.startsWith(phrase+'! Стоимость'));
+   a=await gen(c(phrase+', сколько стоит?'));assert(a.text.startsWith(phrase+'! 6\u00a0500 ₽.'));
  }
  assert.equal((await gen(c('Привет!',{tone:'friendly'}))).text,'Привет!');
  assert.equal((await gen(c('Привет!',{tone:'professional'}))).text,'Здравствуйте!');
- assert.match((await gen(c('Сколько стоит?',{},[{speaker:'customer',text:'Добрый вечер!'}]))).text,/^Добрый вечер! Стоимость/);
+ assert.match((await gen(c('Сколько стоит?',{},[{speaker:'customer',text:'Добрый вечер!'}]))).text,/^Добрый вечер! 6\s500 ₽/);
  assert.equal((await gen(c('Доброе утро!',{},[{speaker:'assistant',text:'Здравствуйте!'}]))).state,'NO_ANSWER');
- assert.equal((await gen(c('Доброе утро, сколько стоит?',{allowedTopics:['price']}))).text,'Стоимость — 6\u00a0500 ₽.');
+ assert.equal((await gen(c('Доброе утро, сколько стоит?',{allowedTopics:['price']}))).text,'6\u00a0500 ₽.');
  assert.equal(calls,0);
  console.log('GREETING TESTS: PASS | MORNING / DAY / EVENING / TONE / MULTI-MESSAGE / NO REPEAT / PERMISSIONS / ZERO AI');
 })().catch(e=>{console.error(e);process.exitCode=1});
