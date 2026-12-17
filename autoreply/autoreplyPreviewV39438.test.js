@@ -15,6 +15,55 @@ async function run(body=base){let status=200,data;const res={set(){},status(n){s
  r=await run({...base,form:{...base.form,phone:'x'}});assert.equal(r.status,400);
  r=await run({...base,history:Array(8).fill({speaker:'customer',text:'x'})});assert.equal(r.status,400);
  r=await run({...base,accountType:'business'});assert.equal(r.status,400);
+
+ const finalForm={...base.form,finalPrice:1400};
+
+ r=await run({...base,form:finalForm,question:'Цена?'});
+ assert.equal(r.status,200);
+ assert.match(r.data.text,/1\s500/);
+ assert.doesNotMatch(r.data.text,/1\s400/);
+
+ for(const question of [
+   'Торг есть?',
+   'Какая крайняя цена?',
+   'Какая окончательная цена?',
+   'За 1200 заберу'
+ ]){
+   r=await run({...base,form:finalForm,question});
+   assert.equal(r.status,200,question);
+   assert.equal(r.data.state,'DRAFT',question);
+   assert.match(r.data.text,/1\s400/,question);
+   assert.equal(r.data.handoff,false,question);
+ }
+
+ const beforeInvalid=calls;
+
+ for(const finalPrice of [
+   0,-1,1501,1.5,'1400',null,1000000000
+ ]){
+   r=await run({
+     ...base,
+     form:{...base.form,finalPrice}
+   });
+   assert.equal(r.status,400);
+ }
+
+ r=await run({
+   ...base,
+   form:{...finalForm,categoryId:'job'}
+ });
+ assert.equal(r.status,400);
+
+ r=await run({
+   ...base,
+   form:{...finalForm,listingPrice:undefined}
+ });
+ assert.equal(r.status,400);
+
+ assert.equal(calls,beforeInvalid);
+
+ console.log('FINAL PRICE PREVIEW: 14/14 PASS');
+
  limit=true;r=await run();assert.equal(r.status,429);limit=false;
  env.AUTODEAR_AUTOREPLY_PREVIEW_V39438_ENABLED='false';r=await run();assert.equal(r.status,404);
  console.log('PREVIEW ROUTE: price / privacy / auth / scope / quota / input / gate PASS');

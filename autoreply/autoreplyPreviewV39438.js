@@ -7,7 +7,15 @@ function formFacts(form,c){
  const f={categoryId:form.categoryId,subject:form.subject};
  if(c.use_listing_price===true){if(Number.isSafeInteger(form.listingPrice))f.listingPrice=form.listingPrice;}
  // Explicitly hypothetical publication status. No inventory or rental assumptions.
- if(form.listingActive===true)f.listingActive=true;
+ if(c.use_listing_price===true &&
+     c.enabled_topics.includes('price') &&
+     Number.isSafeInteger(form.finalPrice) &&
+     Number.isSafeInteger(form.listingPrice) &&
+     form.finalPrice>0 &&
+     form.finalPrice<=form.listingPrice){
+    f.finalPrice=form.finalPrice;
+  }
+  if(form.listingActive===true)f.listingActive=true;
  for(const k of ['brand','model','year','mileage'])if(form[k]!==undefined)f[k]=form[k];
  for(const [k,v,permission] of [['address','pickup_address','allow_address'],['phone','contact_phone','allow_phone'],['workingHours','working_hours','allow_working_hours'],['delivery','delivery_details'],['payment','payment_details'],['warranty','warranty_details'],['services','service_details'],['customInstructions','custom_instructions'],['handoffReply','handoff_reply'],['customQuestions','custom_questions']])if(!permission||c[permission]===true)f[k]=c[v];
  return f;
@@ -22,8 +30,17 @@ function createPreviewHandler({resolveUser,validate,reserve,env=process.env}={})
  const b=req.body;
  if(!object(b)||Buffer.byteLength(JSON.stringify(b),'utf8')>65536||!['personal','business'].includes(b.accountType)||!str(b.workspaceId,36)||(b.accountType==='personal'?b.workspaceId!=='':!UUID.test(b.workspaceId))||!(b.listingId===null||(str(b.listingId,500)&&b.listingId.trim().length>0))||!object(b.config)||!object(b.form)||!str(b.question,2000)||!b.question.trim()||!Array.isArray(b.history)||b.history.length>7||b.history.some(h=>!object(h)||!['customer','assistant'].includes(h.speaker)||!str(h.text,2000)||!h.text.trim()))return fail(400,'PREVIEW_INVALID');
  const f=b.form;
- if(!str(f.categoryId,100)||!f.categoryId.trim()||!str(f.subject,500)||Object.keys(f).some(k=>!['categoryId','subject','listingActive','listingPrice','brand','model','year','mileage'].includes(k))||['brand','model'].some(k=>f[k]!==undefined&&!str(f[k],100))||['listingPrice','year','mileage'].some(k=>f[k]!==undefined&&(!Number.isSafeInteger(f[k])||f[k]<0||f[k]>999999999))||(f.listingActive!==undefined&&typeof f.listingActive!=='boolean'))return fail(400,'PREVIEW_FORM_INVALID');
- if(running>=8)return fail(429,'PREVIEW_BUSY');
+ if(!str(f.categoryId,100)||!f.categoryId.trim()||!str(f.subject,500)||Object.keys(f).some(k=>!['categoryId','subject','listingActive','listingPrice','finalPrice','brand','model','year','mileage'].includes(k))||['brand','model'].some(k=>f[k]!==undefined&&!str(f[k],100))||['listingPrice','year','mileage'].some(k=>f[k]!==undefined&&(!Number.isSafeInteger(f[k])||f[k]<0||f[k]>999999999))||(f.listingActive!==undefined&&typeof f.listingActive!=='boolean'))return fail(400,'PREVIEW_FORM_INVALID');
+ if(f.finalPrice!==undefined&&(
+    !Number.isSafeInteger(f.finalPrice)||
+    !Number.isSafeInteger(f.listingPrice)||
+    f.finalPrice<1||
+    f.finalPrice>999999999||
+    f.finalPrice>f.listingPrice||
+    !['transport','water_transport','parts',
+      'tires_wheels','business_sale'].includes(f.categoryId)
+  ))return fail(400,'PREVIEW_FORM_INVALID');
+  if(running>=8)return fail(429,'PREVIEW_BUSY');
  running++;let actor,locked=false;
  try{
  const auth=await resolveUser(req);actor=auth?.user?.id;
