@@ -14835,6 +14835,28 @@ app.post(
 );
 
 
+// AUTODEAR V394.38.3.5 isolated preview, disabled by default.
+app.post("/api/autoreply/preview", require("./autoreply/autoreplyPreviewV39438").createPreviewHandler({
+  resolveUser: resolveAuthenticatedUser,
+  validate: async (req, args) => {
+    if (!supabaseUrl || !supabaseAnonKey) throw Error("PREVIEW_AUTH_UNAVAILABLE");
+    const token = String(req.headers.authorization || "").trim().slice(7).trim();
+    const db = createClient(supabaseUrl, supabaseAnonKey, {
+      auth: {persistSession:false,autoRefreshToken:false,detectSessionInUrl:false},
+      global: {headers:{Authorization:"Bearer " + token}}
+    });
+    const r = await db.rpc("autodear_autoreply_preview_config_v39438", args).abortSignal(AbortSignal.timeout(10000));
+    if (r.error) { if (r.error.code === "42501" || r.error.code === "P0001") return null; throw Error("PREVIEW_RPC_FAILED"); }
+    return r.data;
+  },
+  reserve: async actor => {
+    if (!supabaseServiceRole) throw Error("PREVIEW_QUOTA_UNAVAILABLE");
+    const r = await supabaseServiceRole.rpc("autodear_autoreply_preview_reserve_v39438", {p_actor_id:actor}).abortSignal(AbortSignal.timeout(10000));
+    if (r.error) throw Error("PREVIEW_QUOTA_FAILED");
+    return r.data;
+  }
+}));
+
 app.post("/api/account/link-existing", async (req, res) => {
   // AUTODEAR V377.8.5X.1: canonical business identity.
   const started = Date.now();
