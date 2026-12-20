@@ -11,7 +11,14 @@ const client={responses:{create:async (req,opts)=>{calls++;request=req;assert.eq
   const gen=createGenerator({client,env:{AUTODEAR_AUTOREPLY_AI_V3924_ENABLED:'true',AUTODEAR_AUTOREPLY_LOCAL_DAILY_LIMIT:'2'}});
   let r=await gen(ctx);assert.equal(r.state,'DRAFT');assert.match(r.text,/Промышленная, 15/);assert.match(r.text,/Работаем ежедневно/);assert.match(r.text,/Оплатить можно картой или наличными/);assert.match(r.text,/6\s500 ₽/);assert.equal(request.store,false);assert(!request.input.includes('Промышленная'));assert(!request.input.includes('999 123'));assert(!request.input.includes('Все в наличии'));assert(!request.input.includes('6500'));
   next=plan(['sellerAvailabilityPolicy']);r=await gen(ctx);assert.equal(r.state,'NEEDS_OWNER');assert.equal(r.reason,'UNAPPROVED_FACT');assert.equal((await gen(ctx)).state,'RATE_LIMITED');assert.equal(calls,2);
-  const p=prepare({...ctx,allowedTopics:['price'],history:[{speaker:'owner',text:'Привет'}]});assert.equal(render(p,plan(['address'])).state,'NEEDS_OWNER');assert(!render(p,plan(['listingPrice'])).text.includes('Здравствуйте'));
+  const history=[{speaker:'owner',text:'Привет'},{speaker:'customer',text:'Сколько стоит?'}];
+  const takenOver={...ctx,allowedTopics:['price'],history};
+  const p=prepare(takenOver);
+  assert.deepEqual(render(p,plan(['listingPrice'])),{state:'NO_ANSWER',reason:'OWNER_TOOK_OVER'});
+  assert.deepEqual(await gen(takenOver),{state:'NO_ANSWER',reason:'OWNER_TOOK_OVER'});
+  assert.equal(calls,2);
+  const automated=prepare({...ctx,history:[{speaker:'assistant',text:'Здравствуйте!'}]});
+  assert(!render(automated,plan(['listingPrice'])).text.includes('Здравствуйте'));
   assert.equal(render(prepare(ctx),plan(['listingPrice'],{handoff:true})).handoff,true);
   assert.equal(render(prepare(ctx),plan([],{greet:false})).state,'NEEDS_OWNER');
   assert.equal(render(prepare(ctx),plan([],{action:'none'})).state,'NO_ANSWER');

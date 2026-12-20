@@ -18,6 +18,13 @@ const plan=(keys,extra={})=>({action:'answer',keys,greet:false,tone:'natural',ha
  assert.equal((await gen(missing)).state,'NEEDS_OWNER');
  const foreign=ctx('Можно сегодня посмотреть?',{facts:{...base.facts,handoffReply:'Позвоните +7 (911) 123-45-67'}});
  assert.equal((await gen(foreign)).state,'NEEDS_OWNER');
+ const same=ctx('Можно сегодня посмотреть?',{facts:{...base.facts,handoffReply:'Позвоните 8 (999) 123-45-67 или +7 999 123 45 67'}});
+ const sameReply=await gen(same);
+ assert.equal(sameReply.state,'DRAFT');
+ assert.equal(sameReply.text.split(base.facts.phone).length,2);
+ assert(!sameReply.text.includes('8 (999)'));
+ const forbidden={...same,allowedTopics:['greeting','price']};
+ assert.equal((await gen(forbidden)).state,'NEEDS_OWNER');
  const different=ctx('Можно сегодня посмотреть?',{facts:{...base.facts,phone:'+7 (912) 234-56-78'}});
  assert.match((await gen(different)).text,/912/);
  const input=prepare(ctx('Можно сегодня посмотреть?')).input;
